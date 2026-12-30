@@ -854,6 +854,17 @@ kernel/drivers/hid/hid-generic.ko*
 kernel/drivers/hid/hid.ko*
 kernel/drivers/firmware/efi/efi-pstore.ko*
 kernel/drivers/net/ethernet/intel/ixgbe/ixgbe.ko*
+kernel/drivers/net/ethernet/intel/e1000e/e1000e.ko*
+kernel/drivers/net/ethernet/intel/igb/igb.ko*
+kernel/drivers/net/ethernet/realtek/r8169.ko*
+kernel/drivers/net/ethernet/broadcom/tg3.ko*
+kernel/drivers/net/phy/realtek*
+kernel/drivers/scsi/mpt3sas/mpt3sas.ko*
+kernel/drivers/scsi/megaraid/megaraid_sas.ko*
+kernel/drivers/scsi/hpsa.ko*
+kernel/drivers/scsi/smartpqi/smartpqi.ko*
+kernel/drivers/scsi/aacraid/aacraid.ko*
+kernel/drivers/scsi/vmw_pvscsi.ko*
 EOF
 
 cp "$REPO_ROOT/init/menu.py" /menu.py

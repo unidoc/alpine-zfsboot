@@ -938,12 +938,10 @@ exactly as a single ESP did, with today's rule 4.
 ## ZFS layout and Boot Environments
 
 Boot environments are whatever datasets live directly under
-`<pool>/ROOT`, across **every pool currently importable** - not just
-the one this image was built for. `/init` always does a best-effort
-`zpool import` of every other pool it can find (a second disk plugged
-in for a rescue, a golden-image source pool, ...) before starting
-`menu.py`, so boot environment selection, management, and deploy all
-see the full picture. `/init` also runs `zpool status -x` right after
+`<pool>/ROOT`, across **every imported pool**. `/init` imports the root
+pool and, only if `alpine-zfsboot.pool.extra=` names them, other pools (a
+golden-image source, say). A disk that merely happens to be attached is
+left alone: it may be in use by another machine. `/init` also runs `zpool status -x` right after
 importing the named pool and prints a clear warning if it isn't
 reported healthy (DEGRADED, FAULTED, a resilver in progress, ...)
 rather than silently proceeding as if nothing were wrong.
@@ -1179,6 +1177,28 @@ their own `alpine-zfsboot.*` cmdline options:
 | `alpine-zfsboot.ssh.port=` | 1-65535 | `22` - noise reduction only, **not** a security control |
 | `alpine-zfsboot.ssh.allow=` | CIDR, e.g. `2a01:db8::123/128` | unset (reachable from anywhere, key-only auth still applies) |
 | `alpine-zfsboot.net.mac=` | MAC address, e.g. `52:54:00:ab:cd:02` | unset: `eth0` - see below |
+
+### Drivers and pools (`alpine-zfsboot.modules=`, `.pool.guid=`, `.pool.extra=`)
+
+Disk controllers (NVMe, AHCI, virtio, the common SAS/RAID controllers,
+VMware's pvscsi) are always loaded: the config is on the ESP, which cannot
+be read before the disk is visible. A physical network card is not. Name
+its driver, or rescue SSH has no network:
+
+```
+alpine-zfsboot.modules=igb
+alpine-zfsboot.pool.guid=1234567890123456789
+alpine-zfsboot.pool.extra=tank
+```
+
+`alpine-zfsboot detect`, run on the installed system, prints the lines for
+this machine; it writes nothing.
+
+| Key | Value | Default |
+|---|---|---|
+| `alpine-zfsboot.modules=` | comma-separated kernel modules | none. The image carries `e1000e`, `igb`, `ixgbe`, `r8169`, `tg3` and `virtio_net` (no NIC firmware) |
+| `alpine-zfsboot.pool.guid=` | the pool's GUID | unset: import by name. Set: a pool of the same name with another GUID is not booted |
+| `alpine-zfsboot.pool.extra=` | comma-separated pool names | none |
 
 ### Choosing the rescue network card (`alpine-zfsboot.net.mac=`)
 
@@ -1580,8 +1600,8 @@ that's already installed still gets the CLI via
   "press TAB to interrupt" gate, before anything else, on every boot -
   starts `dropbear` if it's usable (see
   [Rescue SSH](#rescue-ssh)), imports the
-  named pool, reads `bootfs`, checks pool health, best-
-  effort-imports every other reachable pool, then always runs
+  named pool, reads `bootfs`, checks pool health, imports
+  the pools `alpine-zfsboot.pool.extra=` names, then always runs
   `menu.py` (as a plain child, in a loop - `recovery_shell()`'s own
   exit(43) convention asks to be relaunched after a fresh pool-import
   attempt). Any other exit falls through to

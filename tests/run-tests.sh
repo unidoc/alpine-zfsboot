@@ -9838,6 +9838,84 @@ done
 rm -rf "$d"
 
 # =============================================================================
+echo "== init: alpine-zfsboot.modules= loads the named modules and refuses anything else =="
+d="$(mktemp -d)"
+{
+    echo 'msg() { echo "MSG: $*"; }'
+    echo 'modprobe() { echo "MODPROBE $*"; [ "$1" != missing_mod ]; }'
+    sed -n '/^load_extra_modules() {/,/^}/p' "$REPO_ROOT/init/init"
+    echo 'EXTRA_MODULES="e1000e,-r,/etc/x,a*b,missing_mod,r8169"'
+    echo 'load_extra_modules'
+    echo 'echo DONE'
+} > "$d/t.sh"
+busybox ash "$d/t.sh" > "$d/out" 2>&1
+if [ "$(grep '^MODPROBE' "$d/out" | tr '\n' ';')" = "MODPROBE e1000e;MODPROBE missing_mod;MODPROBE r8169;" ] \
+   && [ "$(grep -c 'is not a module name' "$d/out")" = 3 ] \
+   && grep -q "cannot load missing_mod" "$d/out" && grep -qx DONE "$d/out"; then
+    ok "only plain module names reach modprobe, and a failed load does not stop"
+else
+    cat "$d/out"; bad "alpine-zfsboot.modules= handling"
+fi
+rm -rf "$d"
+
+echo "== init: alpine-zfsboot.pool.guid= imports by GUID and refuses another pool of the same name =="
+for c in "|111|zroot|" "111|111|111|" "111|222|111|not the configured one" "abc|111|zroot|"; do
+    want_guid="${c%%|*}"; rest="${c#*|}"
+    real_guid="${rest%%|*}"; rest="${rest#*|}"
+    want_target="${rest%%|*}"; want_err="${rest#*|}"
+    d="$(mktemp -d)"
+    {
+        echo 'msg() { echo "MSG: $*"; }'
+        echo 'start_rescue_ssh() { :; }'
+        echo 'esp_check_pool_identity() { :; }'
+        echo 'zfs() { printf "%s\t%s\n" - default; }'
+        cat <<STUB
+zpool() {
+    case "\$1" in
+        list) return 1 ;;
+        import) echo "IMPORT \$*" ;;
+        get) case "\$5" in guid) echo "$real_guid" ;; *) echo zroot/ROOT/alpine ;; esac ;;
+        status) echo healthy ;;
+    esac
+}
+POOL=zroot POOL_GUID="$want_guid" ALPINE_ZFSBOOT_BOOTCHECK="" ALPINE_ZFSBOOT_BOOTCHECK_MAX=""
+STUB
+        sed -n '/^attempt_pool_import() {/,/^}/p' "$REPO_ROOT/init/init"
+        echo 'attempt_pool_import'
+        echo 'echo "ERR=[$POOL_IMPORT_ERROR]"'
+    } > "$d/t.sh"
+    busybox ash "$d/t.sh" > "$d/out" 2>&1
+    if grep -qx "IMPORT import -f -N -d /dev $want_target" "$d/out" \
+       && { if [ -n "$want_err" ]; then grep -q "ERR=\[.*$want_err" "$d/out"; else grep -qx 'ERR=\[\]' "$d/out"; fi; }; then
+        ok "pool.guid='$want_guid' with pool guid $real_guid"
+    else
+        cat "$d/out"; bad "pool.guid='$want_guid' with pool guid $real_guid"
+    fi
+    rm -rf "$d"
+done
+
+echo "== init: other pools are imported only when alpine-zfsboot.pool.extra= names them =="
+for c in "|" "tank,zroot,-a,backup|tank backup"; do
+    extra="${c%%|*}"; want="${c#*|}"
+    d="$(mktemp -d)"
+    {
+        echo 'msg() { echo "MSG: $*"; }'
+        echo 'zpool() { case "$1" in list) return 1 ;; import) echo "IMPORT $*" ;; esac; }'
+        echo "POOL=zroot POOL_EXTRA='$extra'"
+        sed -n '/^for extra in .*POOL_EXTRA/,/^done/p' "$REPO_ROOT/init/init"
+        echo 'echo DONE'
+    } > "$d/t.sh"
+    busybox ash "$d/t.sh" > "$d/out" 2>&1
+    got="$(sed -n 's/^IMPORT import -f -N -d \/dev //p' "$d/out" | tr '\n' ' ')"
+    if grep -qx DONE "$d/out" && [ "${got% }" = "$want" ]; then
+        ok "pool.extra='$extra' imports '$want'"
+    else
+        cat "$d/out"; bad "pool.extra='$extra' imported '$got', want '$want'"
+    fi
+    rm -rf "$d"
+done
+
+# =============================================================================
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

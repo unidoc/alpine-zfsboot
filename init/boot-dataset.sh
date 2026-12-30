@@ -1358,6 +1358,14 @@ fi
 # symptom being an unexplained reboot, and the freshly-kexec'd target
 # kernel would then re-import a pool that was never cleanly exported
 # for no reason the operator was ever told about.
+# The extra pools /init imported (alpine-zfsboot.pool.extra=) are left clean
+# too. Best effort: nothing of the system being booted depends on it.
+for extra in $(printf '%s' "${ALPINE_ZFSBOOT_POOL_EXTRA:-}" | tr ',' ' '); do
+    case "$extra" in
+        "$POOL"|-*|*[!A-Za-z0-9_.:-]*) continue ;;
+    esac
+    zpool export "$extra" 2>/dev/null || msg "WARNING: could not export extra pool $extra"
+done
 if ! zpool export "$POOL" 2>/tmp/zpool-export.log; then
     cat /tmp/zpool-export.log
     fail "failed to export $POOL before the kexec jump for $DATASET - kexec -l already succeeded (the new kernel is staged, not yet triggered) but jumping with $POOL not cleanly exported risks a confusing re-import on the far side; find out what's still using this pool (another mounted boot environment? a rescue-SSH chroot session?) before retrying"
