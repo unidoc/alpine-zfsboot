@@ -102,6 +102,10 @@ if [ "$(zpool get -H -o value readonly azbother 2>/dev/null)" = on ]; then
     ok "the other pool is imported read-only"
 else
     bad "azbother readonly='$(zpool get -H -o value readonly azbother 2>&1)'"
+    # the loop under test hides these, so show what it saw and what ZFS said
+    echo "--- zpool import -d /dev:"; zpool import -d /dev 2>&1 | cat -A
+    echo "--- the read-only import itself:"; zpool import -f -N -o readonly=on -d /dev azbother 2>&1
+    echo "--- exit $?"
 fi
 POOL=azbother
 eval "$reimport"
