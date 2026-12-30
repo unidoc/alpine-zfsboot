@@ -9859,7 +9859,7 @@ fi
 rm -rf "$d"
 
 echo "== init: alpine-zfsboot.pool.guid= imports by GUID and refuses another pool of the same name =="
-for c in "|111|zroot|" "111|111|111|" "111|222|111|not the configured one" "abc|111|zroot|"; do
+for c in "|111|zroot|" "off|111|zroot|" "zroot:111|111|111|" "zroot:111|222|111|not the configured one" "zroot:abc|111|zroot|" "tank:999|111|zroot|"; do
     want_guid="${c%%|*}"; rest="${c#*|}"
     real_guid="${rest%%|*}"; rest="${rest#*|}"
     want_target="${rest%%|*}"; want_err="${rest#*|}"
@@ -9894,23 +9894,37 @@ STUB
     rm -rf "$d"
 done
 
-echo "== init: other pools are imported only when alpine-zfsboot.pool.extra= names them =="
-for c in "|" "tank,zroot,-a,backup|tank backup"; do
-    extra="${c%%|*}"; want="${c#*|}"
+echo "== init: every other pool is imported read-only =="
+d="$(mktemp -d)"
+{
+    echo 'zpool() { if [ "$*" = "import -d /dev" ]; then printf "   pool: zroot\n     id: 1\n   pool: tank\n"; else echo "RUN $*"; fi; }'
+    echo 'POOL=zroot'
+    sed -n '/^for extra in .*zpool import -d \/dev/,/^done/p' "$REPO_ROOT/init/init"
+} > "$d/t.sh"
+busybox ash "$d/t.sh" > "$d/out" 2>&1
+if [ "$(cat "$d/out")" = "RUN import -f -N -o readonly=on -d /dev tank" ]; then
+    ok "only the other pool is imported here, read-only"
+else
+    cat "$d/out"; bad "extra pool import"
+fi
+rm -rf "$d"
+
+echo "== boot-dataset.sh: a read-only pool is imported read-write before booting from it =="
+for c in "on|zpool export tank;zpool import -f -N -d /dev tank;" "off|"; do
+    ro="${c%%|*}"; want="${c#*|}"
     d="$(mktemp -d)"
     {
-        echo 'msg() { echo "MSG: $*"; }'
-        echo 'zpool() { case "$1" in list) return 1 ;; import) echo "IMPORT $*" ;; esac; }'
-        echo "POOL=zroot POOL_EXTRA='$extra'"
-        sed -n '/^for extra in .*POOL_EXTRA/,/^done/p' "$REPO_ROOT/init/init"
-        echo 'echo DONE'
+        echo 'msg() { :; }; fail() { echo "FAIL $*"; }'
+        echo "zpool() { case \"\$1\" in get) echo $ro ;; *) echo \"zpool \$*\" >> $d/log ;; esac; }"
+        echo 'POOL=tank'
+        sed -n '/^if \[ "$(zpool get -H -o value readonly/,/^fi/p' "$REPO_ROOT/init/boot-dataset.sh"
     } > "$d/t.sh"
+    : > "$d/log"
     busybox ash "$d/t.sh" > "$d/out" 2>&1
-    got="$(sed -n 's/^IMPORT import -f -N -d \/dev //p' "$d/out" | tr '\n' ' ')"
-    if grep -qx DONE "$d/out" && [ "${got% }" = "$want" ]; then
-        ok "pool.extra='$extra' imports '$want'"
+    if [ "$(tr '\n' ';' < "$d/log")" = "$want" ] && [ ! -s "$d/out" ]; then
+        ok "readonly=$ro"
     else
-        cat "$d/out"; bad "pool.extra='$extra' imported '$got', want '$want'"
+        cat "$d/out" "$d/log"; bad "readonly=$ro"
     fi
     rm -rf "$d"
 done

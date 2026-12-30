@@ -430,12 +430,11 @@ done
 # key existed here; removed rather than kept alongside the ESP files as
 # a second mechanism for the same thing).
 # alpine-zfsboot.modules= - drivers this machine needs beyond the fixed list
-# above, chiefly its network card. alpine-zfsboot.pool.guid= - import the root
-# pool by GUID, so a disk carrying another pool of the same name cannot be
-# booted. alpine-zfsboot.pool.extra= - other pools to import; none otherwise.
+# above. alpine-zfsboot.pool.guid=<pool>:<guid> - import that pool by GUID, so
+# a disk carrying another pool of the same name is never booted (written by
+# `alpine-zfsboot install` and `update`).
 EXTRA_MODULES=""
 POOL_GUID=""
-POOL_EXTRA=""
 ALPINE_ZFSBOOT_NET=""
 ALPINE_ZFSBOOT_IPV4=""
 ALPINE_ZFSBOOT_IPV4_ADDRESS=""
@@ -516,7 +515,6 @@ apply_zfsboot_kv() {
     case "$kv" in
         alpine-zfsboot.pool=*) POOL="${kv#alpine-zfsboot.pool=}" ;;
         alpine-zfsboot.pool.guid=*) POOL_GUID="${kv#alpine-zfsboot.pool.guid=}" ;;
-        alpine-zfsboot.pool.extra=*) POOL_EXTRA="${kv#alpine-zfsboot.pool.extra=}" ;;
         alpine-zfsboot.modules=*) EXTRA_MODULES="${kv#alpine-zfsboot.modules=}" ;;
         alpine-zfsboot.timeout=*) MENU_TIMEOUT="${kv#alpine-zfsboot.timeout=}" ;;
         alpine-zfsboot.menu_grace=*) MENU_GRACE="${kv#alpine-zfsboot.menu_grace=}" ;;
@@ -839,7 +837,6 @@ load_extra_modules() {
 load_extra_modules
 
 export ALPINE_ZFSBOOT_POOL="$POOL"
-export ALPINE_ZFSBOOT_POOL_EXTRA="$POOL_EXTRA"
 export ALPINE_ZFSBOOT_NET ALPINE_ZFSBOOT_NET_MAC \
     ALPINE_ZFSBOOT_IPV4 ALPINE_ZFSBOOT_IPV4_ADDRESS ALPINE_ZFSBOOT_IPV4_GATEWAY \
     ALPINE_ZFSBOOT_IPV6 ALPINE_ZFSBOOT_IPV6_ADDRESS ALPINE_ZFSBOOT_IPV6_GATEWAY \
@@ -2051,12 +2048,15 @@ modprobe zfs 2>/dev/null
 attempt_pool_import() {
     POOL_IMPORT_ERROR=""
 
-    # zpool import takes a pool's GUID as well as its name.
+    # zpool import takes a pool's GUID as well as its name. The pin names its
+    # pool, so booting another one (alpine-zfsboot.pool= on the TAB screen) is
+    # not held to it.
     pool_target="$POOL"
     case "$POOL_GUID" in
-        '') ;;
-        *[!0-9]*) msg "WARNING: alpine-zfsboot.pool.guid=$POOL_GUID is not a number - importing by name" ;;
-        *) pool_target="$POOL_GUID" ;;
+        ''|off) ;;
+        "$POOL":*[!0-9]*|"$POOL":) msg "WARNING: alpine-zfsboot.pool.guid=$POOL_GUID has no numeric GUID - importing by name" ;;
+        "$POOL":*) pool_target="${POOL_GUID#"$POOL":}" ;;
+        *) msg "alpine-zfsboot.pool.guid=$POOL_GUID is not about $POOL - importing by name" ;;
     esac
     msg "importing pool: $POOL"
     # zpool list, not just "try import and see": a retry (see this
@@ -2079,6 +2079,8 @@ attempt_pool_import() {
     cat /tmp/zpool-import.log
     POOL_IMPORT_ERROR="zpool import -f -N -d /dev $pool_target failed: $(cat /tmp/zpool-import.log | tr '\n' ' ')"
     msg "WARNING: $POOL_IMPORT_ERROR"
+    [ "$pool_target" = "$POOL" ] ||
+        msg "If $POOL was recreated on purpose: reboot, press TAB, add alpine-zfsboot.pool.guid=off, then run 'alpine-zfsboot update'."
 fi
 
 # A pool imported by name, here earlier or by hand in the recovery shell, can
@@ -2086,7 +2088,7 @@ fi
 if [ -z "$POOL_IMPORT_ERROR" ] && [ "$pool_target" != "$POOL" ]; then
     guid="$(zpool get -H -o value guid "$POOL" 2>/dev/null)"
     if [ "$guid" != "$pool_target" ]; then
-        POOL_IMPORT_ERROR="pool $POOL is not the configured one (guid ${guid:-unknown}, alpine-zfsboot.pool.guid=$pool_target)"
+        POOL_IMPORT_ERROR="pool $POOL is not the configured one (guid ${guid:-unknown}, alpine-zfsboot.pool.guid=$POOL_GUID)"
         msg "WARNING: $POOL_IMPORT_ERROR"
     fi
 fi
@@ -2229,16 +2231,17 @@ _boot_args_interrupt
 load_extra_modules
 attempt_pool_import
 
-# Other pools are imported only when alpine-zfsboot.pool.extra= names them (a
-# golden-image source, say). A disk that merely happens to be attached may be
-# in use by another machine, and -f would take it anyway.
-for extra in $(printf '%s' "$POOL_EXTRA" | tr ',' ' '); do
-    case "$extra" in
-        "$POOL"|-*|*[!A-Za-z0-9_.:-]*) continue ;;
-    esac
-    zpool list -H -o name "$extra" >/dev/null 2>&1 && continue
-    zpool import -f -N -d /dev "$extra" 2>/dev/null ||
-        msg "WARNING: cannot import extra pool $extra"
+# Worth importing any OTHER pool that's reachable right now too (e.g.
+# a second disk plugged in for a rescue, or a golden-image source
+# pool), so menu.py's boot-environment listing/deploy flows can see it.
+# Read-only: such a disk may be in use by another machine, and -f would
+# otherwise take it over. boot-dataset.sh re-imports the one somebody
+# actually boots from. `zpool import -d /dev` with no pool name lists
+# every importable pool as "   pool: NAME" blocks. Once, here, not
+# inside the loop below.
+for extra in $(zpool import -d /dev 2>/dev/null | sed -n 's/^   pool: //p'); do
+    [ "$extra" = "$POOL" ] && continue
+    zpool import -f -N -o readonly=on -d /dev "$extra" 2>/dev/null
 done
 
 export ALPINE_ZFSBOOT_MENU_TIMEOUT="$MENU_TIMEOUT"

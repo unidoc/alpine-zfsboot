@@ -99,7 +99,6 @@ something an operator needs to know or do by hand.`,
 		newInt13ChunkCmd(),
 		newESPCmd(),
 		newPayloadManifestCmd(),
-		newDetectCmd(),
 	)
 
 	if err := rootCmd.Execute(); err != nil {

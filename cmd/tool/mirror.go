@@ -1028,6 +1028,9 @@ func runVerify(root, firmware string, o hostOpts, verbose, deep, repair bool, f 
 		}
 		r, errs := verifyTarget(m.target, deep, repair, f)
 		r.print(verbose)
+		if err := pinProblem(m.mountpoint, poolOf(m.target)); err != nil {
+			errs = append(errs, err)
+		}
 		for _, e := range errs {
 			problems = append(problems, prefix+e.Error())
 		}
@@ -1303,6 +1306,13 @@ func runUpdate(root, firmware string, o hostOpts, yes bool, efiSrc release.Sourc
 					fmt.Printf("%s: %s=%s recorded in %s\n", src.label(), layout.ESPUUIDsKey, strings.Join(h.explicitList, ","), layout.ConfigFile)
 					res[src].wrote, anyWrite = true, true
 				}
+			}
+		}
+		if res[src].err == nil {
+			if w, err := recordPin(src.mountpoint, poolOf(srcTarget(src))); err != nil {
+				res[src].err = err
+			} else if w {
+				res[src].wrote, anyWrite = true, true
 			}
 		}
 		for _, m := range h.members {
@@ -1622,6 +1632,7 @@ func runInstall(ir installRun) int {
 			fmt.Println("not installed")
 			return 0
 		}
+		ir.cfg.PoolGUID = installPin(a.info.Pool)
 		for _, m := range h.members {
 			res[m] = &result{wrote: true, err: writeUEFIInstall(ir.arch, m.mountpoint, a, ir.cfg, ir.sshKey, hostKey)}
 		}
@@ -1655,6 +1666,7 @@ func runInstall(ir installRun) int {
 			fmt.Println("not installed")
 			return 0
 		}
+		ir.cfg.PoolGUID = installPin(info.Pool)
 		for _, m := range h.members {
 			r := &result{wrote: true}
 			res[m] = r
