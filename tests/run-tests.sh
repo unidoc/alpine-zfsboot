@@ -9897,7 +9897,7 @@ done
 echo "== init: every other pool is imported read-only =="
 d="$(mktemp -d)"
 {
-    echo 'zpool() { if [ "$*" = "import -d /dev" ]; then printf "   pool: zroot\n     id: 1\n   pool: tank\n"; else echo "RUN $*"; fi; }'
+    echo 'zpool() { if [ "$*" = "import -d /dev" ]; then printf "  pool: zroot\n    id: 1\n  pool: tank\n"; else echo "RUN $*"; fi; }'
     echo 'POOL=zroot'
     sed -n '/^for extra in .*zpool import -d \/dev/,/^done/p' "$REPO_ROOT/init/init"
 } > "$d/t.sh"

@@ -2237,9 +2237,10 @@ attempt_pool_import
 # Read-only: such a disk may be in use by another machine, and -f would
 # otherwise take it over. boot-dataset.sh re-imports the one somebody
 # actually boots from. `zpool import -d /dev` with no pool name lists
-# every importable pool as "   pool: NAME" blocks. Once, here, not
+# every importable pool as a "pool: NAME" line, indented by two or three
+# spaces depending on the OpenZFS version - match any. Once, here, not
 # inside the loop below.
-for extra in $(zpool import -d /dev 2>/dev/null | sed -n 's/^   pool: //p'); do
+for extra in $(zpool import -d /dev 2>/dev/null | sed -n 's/^ *pool: //p'); do
     [ "$extra" = "$POOL" ] && continue
     zpool import -f -N -o readonly=on -d /dev "$extra" 2>/dev/null
 done
