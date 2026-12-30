@@ -138,7 +138,9 @@ cat "$W/orig.cpio.gz" > "$W/combined-unpadded.img"
 [ "$bad_pad" -gt 0 ] && dd if=/dev/zero bs=1 count="$bad_pad" >> "$W/combined-unpadded.img" 2>/dev/null
 cat "$W/handoff.cpio" >> "$W/combined-unpadded.img"
 
-kvm_args=""
+# Without KVM, -cpu max: QEMU's default CPU has no AVX, and a distribution built for x86-64-v3 (Ubuntu's
+# amd64v3 busybox) dies on its first AVX instruction before /init prints anything.
+kvm_args="-cpu max"
 if [ -w /dev/kvm ] 2>/dev/null; then
     kvm_args="-enable-kvm -cpu host"
 fi
@@ -168,6 +170,10 @@ unpadded_out="$(boot_and_capture "$W/combined-unpadded.img")"
 if echo "$unpadded_out" | grep -q "ALPINE-ZFSBOOT-QEMU-TEST: PASS"; then
     echo "$unpadded_out" | tail -20
     bad "unpadded archive unexpectedly still overwrote usr/sbin/zfs - this test can no longer distinguish good from bad padding, investigate before trusting the positive case above"
+elif ! echo "$unpadded_out" | grep -q "ALPINE-ZFSBOOT-QEMU-TEST: FAIL"; then
+    # no sentinel at all means /init never ran, which says nothing about the padding
+    echo "$unpadded_out" | tail -20
+    bad "the unpadded boot never reached the test's /init"
 else
     ok "unpadded archive correctly failed to overwrite usr/sbin/zfs (matches the real hardware failure this was built to reproduce)"
 fi
