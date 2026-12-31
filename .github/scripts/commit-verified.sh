@@ -81,7 +81,10 @@ create_or_move_branch() {
 # yet) is the normal first-run case and always safe.
 refuse_if_branch_has_human_commits() {
     name="$1"
-    ref_json="$(gh api "repos/$GITHUB_REPOSITORY/git/refs/heads/$name" 2>/dev/null)" || return 0
+    # git/ref (singular) matches the exact ref only. git/refs (plural) matches by prefix and returns a
+    # list when there is no exact match: BRANCH's own scratch branch ($BRANCH-tmp.<pid>), created just
+    # above, is such a prefix match, so on a first run the lookup below got a list, not an object.
+    ref_json="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$name" 2>/dev/null)" || return 0
     tip_sha="$(printf '%s' "$ref_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')"
     author_login="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tip_sha" --jq '.author.login // "(none - commit has no linked GitHub account)"' 2>/dev/null)" || {
         echo "commit-verified: refusing to move $name - could not read its current tip commit ($tip_sha) to check who authored it; failing closed rather than force-overwriting an unknown history" >&2
