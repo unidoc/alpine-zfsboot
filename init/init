@@ -401,7 +401,12 @@ mount -t devpts devpts /dev/pts 2>/dev/null
 # root cause on Hetzner CAX (build.sh's own CONSOLE_CMDLINE comment has
 # the full story): confirmed via a real boot's own /proc/bus/input/
 # devices that no driver had bound the emulated USB keyboard at all.
+# Disk controllers belong here, never in config: the config lives on the ESP,
+# which cannot be read before the disk is visible. mpt3sas/megaraid_sas/hpsa/
+# smartpqi/aacraid are the usual server SAS/RAID controllers, vmw_pvscsi is
+# VMware's.
 for mod in virtio_mmio virtio_pci virtio_gpu virtio_net virtio_blk virtio_scsi ahci ata_piix nvme sd_mod sr_mod \
+           mpt3sas megaraid_sas hpsa smartpqi aacraid vmw_pvscsi \
            xhci_hcd xhci_pci ehci_hcd ehci_pci usbhid hid_generic usbkbd virtio_input; do
     modprobe "$mod" 2>/dev/null
 done
@@ -424,6 +429,12 @@ done
 # reasoning (an earlier alpine-zfsboot.ssh_key=<base64 pubkey> cmdline
 # key existed here; removed rather than kept alongside the ESP files as
 # a second mechanism for the same thing).
+# alpine-zfsboot.modules= - drivers this machine needs beyond the fixed list
+# above. alpine-zfsboot.pool.guid=<pool>:<guid> - import that pool by GUID, so
+# a disk carrying another pool of the same name is never booted (written by
+# `alpine-zfsboot install` and `update`).
+EXTRA_MODULES=""
+POOL_GUID=""
 ALPINE_ZFSBOOT_NET=""
 ALPINE_ZFSBOOT_IPV4=""
 ALPINE_ZFSBOOT_IPV4_ADDRESS=""
@@ -503,6 +514,8 @@ apply_zfsboot_kv() {
     kv="${1%$(printf '\r')}"
     case "$kv" in
         alpine-zfsboot.pool=*) POOL="${kv#alpine-zfsboot.pool=}" ;;
+        alpine-zfsboot.pool.guid=*) POOL_GUID="${kv#alpine-zfsboot.pool.guid=}" ;;
+        alpine-zfsboot.modules=*) EXTRA_MODULES="${kv#alpine-zfsboot.modules=}" ;;
         alpine-zfsboot.timeout=*) MENU_TIMEOUT="${kv#alpine-zfsboot.timeout=}" ;;
         alpine-zfsboot.menu_grace=*) MENU_GRACE="${kv#alpine-zfsboot.menu_grace=}" ;;
         alpine-zfsboot.interrupt_timeout=*) BOOT_ARGS_TIMEOUT="${kv#alpine-zfsboot.interrupt_timeout=}" ;;
@@ -806,6 +819,23 @@ for arg in $(cat "$ROOTFS/proc/cmdline" 2>/dev/null); do
     apply_zfsboot_kv "$arg"
 done
 ZFSBOOT_KV_SOURCE=""
+
+# A name that is not a plain module name is refused, so a config line can
+# never pass options or paths to modprobe. A failed load never stops a boot.
+load_extra_modules() {
+    for mod in $(printf '%s' "$EXTRA_MODULES" | tr ',' ' '); do
+        case "$mod" in
+            -*|*[!A-Za-z0-9_-]*)
+                msg "WARNING: alpine-zfsboot.modules=: '$mod' is not a module name - ignored"
+                continue
+                ;;
+        esac
+        modprobe "$mod" 2>/dev/null ||
+            msg "WARNING: alpine-zfsboot.modules=: cannot load $mod (not in this image, or not for this hardware)"
+    done
+}
+load_extra_modules
+
 export ALPINE_ZFSBOOT_POOL="$POOL"
 export ALPINE_ZFSBOOT_NET ALPINE_ZFSBOOT_NET_MAC \
     ALPINE_ZFSBOOT_IPV4 ALPINE_ZFSBOOT_IPV4_ADDRESS ALPINE_ZFSBOOT_IPV4_GATEWAY \
@@ -2018,6 +2048,36 @@ modprobe zfs 2>/dev/null
 attempt_pool_import() {
     POOL_IMPORT_ERROR=""
 
+    # zpool import takes a pool's GUID as well as its name. The pin names its
+    # pool, so booting another one (alpine-zfsboot.pool= on the TAB screen) is
+    # not held to it.
+    pool_target="$POOL"
+    pin="$POOL_GUID"
+    pin_veto=""
+    # With no ESP config selected, the pins of the ESPs seen may stop an import
+    # but never choose between pools: one of them can be on a disk from another
+    # machine. Two different pins: nothing is imported. One pin: used only while
+    # at most one pool of this name is present (of two, ZFS imports neither by
+    # name).
+    if [ -z "$pin" ] && [ -z "${ALPINE_ZFSBOOT_ESP_DEV:-}" ]; then
+        _pins="$(grep "^$POOL:[0-9][0-9]*$" "${ROOTFS:-}/tmp/esp-pins" 2>/dev/null | sort -u)"
+        case "$(printf '%s' "$_pins" | grep -c .)" in
+            0) ;;
+            1)
+                if [ "$(zpool import -d /dev 2>/dev/null | sed -n 's/^ *pool: //p' | grep -cxF "$POOL")" -le 1 ]; then
+                    pin="$_pins"
+                    msg "no ESP config selected - holding $POOL to the only pin found: $pin"
+                fi
+                ;;
+            *) pin_veto="no ESP config was selected and the ESPs here pin different pools named $POOL" ;;
+        esac
+    fi
+    case "$pin" in
+        ''|off) ;;
+        "$POOL":*[!0-9]*|"$POOL":) msg "WARNING: alpine-zfsboot.pool.guid=$pin has no numeric GUID - importing by name" ;;
+        "$POOL":*) pool_target="${pin#"$POOL":}" ;;
+        *) msg "alpine-zfsboot.pool.guid=$pin is not about $POOL - importing by name" ;;
+    esac
     msg "importing pool: $POOL"
     # zpool list, not just "try import and see": a retry (see this
     # function's own header comment) can find $POOL ALREADY imported -
@@ -2035,10 +2095,26 @@ attempt_pool_import() {
     # pool before failing) hit this.
     if zpool list -H -o name "$POOL" >/dev/null 2>&1; then
         msg "pool $POOL is already imported"
-    elif ! zpool import -f -N -d /dev "$POOL" 2>/tmp/zpool-import.log; then
+    elif [ -n "$pin_veto" ]; then
+        POOL_IMPORT_ERROR="$pin_veto - not importing by name (press TAB and add alpine-zfsboot.pool.guid=$POOL:<guid>)"
+        msg "WARNING: $POOL_IMPORT_ERROR"
+    elif ! zpool import -f -N -d /dev "$pool_target" 2>/tmp/zpool-import.log; then
     cat /tmp/zpool-import.log
-    POOL_IMPORT_ERROR="zpool import -f -N -d /dev $POOL failed: $(cat /tmp/zpool-import.log | tr '\n' ' ')"
+    POOL_IMPORT_ERROR="zpool import -f -N -d /dev $pool_target failed: $(cat /tmp/zpool-import.log | tr '\n' ' ')"
     msg "WARNING: $POOL_IMPORT_ERROR"
+    [ "$pool_target" = "$POOL" ] ||
+        msg "If $POOL was recreated on purpose: reboot, press TAB, add alpine-zfsboot.pool.guid=off, then run 'alpine-zfsboot update'."
+fi
+
+# A pool imported by name, here earlier or by hand in the recovery shell, can
+# still be the wrong one.
+if [ -z "$POOL_IMPORT_ERROR" ] && [ "$pool_target" != "$POOL" ]; then
+    guid="$(zpool get -H -o value guid "$POOL" 2>/dev/null)"
+    if [ "$guid" != "$pool_target" ]; then
+        POOL_IMPORT_ERROR="pool $POOL is not the configured one (guid ${guid:-unknown}, alpine-zfsboot.pool.guid=$pin)"
+        msg "WARNING: $POOL_IMPORT_ERROR"
+        msg "If $POOL was recreated on purpose: reboot, press TAB, add alpine-zfsboot.pool.guid=off, then run 'alpine-zfsboot update'."
+    fi
 fi
 
 if [ -z "$POOL_IMPORT_ERROR" ]; then
@@ -2176,18 +2252,21 @@ export ALPINE_ZFSBOOT_FORCED_RESCUE
 select_console
 _boot_args_interrupt
 
+load_extra_modules
 attempt_pool_import
 
 # Worth importing any OTHER pool that's reachable right now too (e.g.
 # a second disk plugged in for a rescue, or a golden-image source
-# pool) - best-effort, so menu.py's boot-environment listing/deploy
-# flows can see it. `zpool import -d /dev` with no pool name lists
-# every importable pool as "   pool: NAME" blocks. Once, here, not
-# inside the loop below - console switches don't change what pools are
-# reachable.
-for extra in $(zpool import -d /dev 2>/dev/null | sed -n 's/^   pool: //p'); do
+# pool), so menu.py's boot-environment listing/deploy flows can see it.
+# Read-only: such a disk may be in use by another machine, and -f would
+# otherwise take it over. boot-dataset.sh re-imports the one somebody
+# actually boots from. `zpool import -d /dev` with no pool name lists
+# every importable pool as a "pool: NAME" line, indented by two or three
+# spaces depending on the OpenZFS version - match any. Once, here, not
+# inside the loop below.
+for extra in $(zpool import -d /dev 2>/dev/null | sed -n 's/^ *pool: //p'); do
     [ "$extra" = "$POOL" ] && continue
-    zpool import -f -N -d /dev "$extra" 2>/dev/null
+    zpool import -f -N -o readonly=on -d /dev "$extra" 2>/dev/null
 done
 
 export ALPINE_ZFSBOOT_MENU_TIMEOUT="$MENU_TIMEOUT"

@@ -255,6 +255,10 @@ type target struct {
 	layoutKind bootenv.DiskLayout
 	mountpoint string
 	cleanup    func()
+
+	// declined: the operator answered no to overwriting this target, so
+	// nothing else on it is changed either.
+	declined bool
 }
 
 // discoverHost (mirror.go) gathers what status/verify/update/integrity/
@@ -1549,6 +1553,7 @@ func updateUEFITarget(t *target, a uefiAsset, yes, seed bool) (wrote bool, err e
 		fmt.Printf("%s: local %s -> latest %s\n", rel, cmdline.HumanVersion(local.BuildStamp), cmdline.HumanVersion(latest.BuildStamp))
 		if !yes && !confirm(fmt.Sprintf("overwrite %s with the latest build?", rel)) {
 			fmt.Println("not updated")
+			t.declined = true
 			return false, nil
 		}
 	}
@@ -2509,6 +2514,7 @@ func updateBIOSTarget(t *target, a biosAssets, yes bool, opts biosOpts, mo membe
 
 	if !yes && !confirm(fmt.Sprintf("overwrite %s's stage1/stage2 and %s/{KERNEL,INITRD,CMDLINE} with this build?", t.disk, layout.ESPDir)) {
 		fmt.Println("not updated")
+		t.declined = true
 		return false, nil
 	}
 

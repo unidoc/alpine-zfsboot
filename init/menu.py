@@ -1449,7 +1449,10 @@ def deploy():
         )
     if dialog_yesno(
         "Deploy done",
-        f"{target_dataset} is ready" + (f", bootfs is set on {pool}" if bootfs_ok else "") + ".\n\nBoot it now?",
+        f"{target_dataset} is ready" + (f", bootfs is set on {pool}" if bootfs_ok else "") + "."
+        + "\n\nIf this machine was installed before, run 'alpine-zfsboot update' on the new system "
+        "before its next reboot: the old root pool pin stops that boot in rescue."
+        + "\n\nBoot it now?",
         default_no=False,
     ):
         boot(target_dataset)

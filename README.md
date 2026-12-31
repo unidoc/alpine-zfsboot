@@ -938,12 +938,10 @@ exactly as a single ESP did, with today's rule 4.
 ## ZFS layout and Boot Environments
 
 Boot environments are whatever datasets live directly under
-`<pool>/ROOT`, across **every pool currently importable** - not just
-the one this image was built for. `/init` always does a best-effort
-`zpool import` of every other pool it can find (a second disk plugged
-in for a rescue, a golden-image source pool, ...) before starting
-`menu.py`, so boot environment selection, management, and deploy all
-see the full picture. `/init` also runs `zpool status -x` right after
+`<pool>/ROOT`, across **every imported pool**. `/init` imports the root
+pool read-write and every other pool it finds **read-only**: such a disk
+may be in use by another machine. Booting a boot environment from another
+pool imports that pool read-write first. `/init` also runs `zpool status -x` right after
 importing the named pool and prints a clear warning if it isn't
 reported healthy (DEGRADED, FAULTED, a resilver in progress, ...)
 rather than silently proceeding as if nothing were wrong.
@@ -986,6 +984,11 @@ rm <target>/etc/ssh/ssh_host_*     # Alpine's own sshd OpenRC script
                                     # regenerates these on first start
 rm <target>/etc/machine-id
 ```
+
+On a machine that was installed before, run `alpine-zfsboot update` on the
+new system before its next reboot: the ESP still pins the old pool's GUID
+(see [the root pool pin](#the-root-pool-pin-and-extra-drivers-alpine-zfsbootpoolguid-modules)),
+and that boot stops in rescue.
 
 The golden image itself is never "sysprepped" beforehand - it stays an
 ordinary, immutable snapshot; every machine deployed from it goes
@@ -1179,6 +1182,29 @@ their own `alpine-zfsboot.*` cmdline options:
 | `alpine-zfsboot.ssh.port=` | 1-65535 | `22` - noise reduction only, **not** a security control |
 | `alpine-zfsboot.ssh.allow=` | CIDR, e.g. `2a01:db8::123/128` | unset (reachable from anywhere, key-only auth still applies) |
 | `alpine-zfsboot.net.mac=` | MAC address, e.g. `52:54:00:ab:cd:02` | unset: `eth0` - see below |
+
+### The root pool pin and extra drivers (`alpine-zfsboot.pool.guid=`, `.modules=`)
+
+`alpine-zfsboot install` and `update` record the root pool as
+`alpine-zfsboot.pool.guid=<pool>:<guid>`. The boot then imports exactly that
+pool: a disk from another machine with a pool of the same name is never
+booted in its place. If the pool is missing, the machine stops in rescue.
+
+When no ESP config is selected (UEFI with ESPs of several installations), the
+pins found on those ESPs can stop a boot but never choose between pools:
+different pins for the same pool name, or a pool that does not match the only
+pin, stop in rescue. That rescue has no SSH, as no ESP config is applied; name
+this host's ESPs with `alpine-zfsboot.esp-uuids=` to avoid it.
+
+After recreating the pool on purpose: press TAB at boot, add
+`alpine-zfsboot.pool.guid=off`, and run `alpine-zfsboot update`, which
+records the new one. `verify` reports a pin that no longer matches. `off` in
+the config keeps the pin away.
+
+Disk controllers (NVMe, AHCI, virtio, the common SAS/RAID controllers,
+VMware's pvscsi) are always loaded: the config is on the ESP, which cannot
+be read before the disk is visible. `alpine-zfsboot.modules=` (comma
+separated) loads further drivers that are in the image.
 
 ### Choosing the rescue network card (`alpine-zfsboot.net.mac=`)
 
@@ -1580,8 +1606,8 @@ that's already installed still gets the CLI via
   "press TAB to interrupt" gate, before anything else, on every boot -
   starts `dropbear` if it's usable (see
   [Rescue SSH](#rescue-ssh)), imports the
-  named pool, reads `bootfs`, checks pool health, best-
-  effort-imports every other reachable pool, then always runs
+  named pool, reads `bootfs`, checks pool health, imports
+  every other reachable pool read-only, then always runs
   `menu.py` (as a plain child, in a loop - `recovery_shell()`'s own
   exit(43) convention asks to be relaunched after a fresh pool-import
   attempt). Any other exit falls through to

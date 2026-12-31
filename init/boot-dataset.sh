@@ -606,6 +606,21 @@ lose_boot_race() {
 # stopping it again once resolved, and routing an unrecoverable failure
 # through fail() (this project's one PID-1-safe emergency-shell entry
 # point - see that function's own comment).
+# /init imports every pool but the root one read-only. Booting from such a pool
+# writes to it (boot counting), so it is imported again first - before the
+# unlock below, since an export unloads the key.
+if [ "$(zpool get -H -o value readonly "$POOL" 2>/dev/null)" = "on" ]; then
+    msg "$POOL is imported read-only - importing it read-write to boot from it"
+    { zpool export "$POOL" && zpool import -f -N -d /dev "$POOL"; } 2>/tmp/zpool-reimport.log ||
+        fail "could not import $POOL read-write: $(tr '\n' ' ' < /tmp/zpool-reimport.log)"
+    # the export unloaded a key unlocked from the menu: load it again from the
+    # staged handoff secret, so there is no second prompt
+    _er="$(zfs get -H -o value encryptionroot "$DATASET" 2>/dev/null)"
+    if [ -n "$_er" ] && [ "$_er" != - ] && zfs_handoff_ready "$_er"; then
+        zfs load-key "$_er" < "$(zfs_key_stage_path "$_er")" >/dev/null 2>&1
+    fi
+fi
+
 encryptionroot="$(zfs get -H -o value encryptionroot "$DATASET" 2>/dev/null)"
 if [ -n "$encryptionroot" ] && [ "$encryptionroot" != "-" ]; then
     keystatus="$(zfs get -H -o value keystatus "$encryptionroot" 2>/dev/null)"

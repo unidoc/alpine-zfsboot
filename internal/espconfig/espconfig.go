@@ -220,7 +220,15 @@ type Config struct {
 	// card the rescue network uses instead of eth0, already normalized by
 	// netmac.Normalize. Empty: eth0, exactly as before this key existed.
 	NetMAC string
+
+	// PoolGUID is alpine-zfsboot.pool.guid= - "<pool>:<guid>" of this
+	// machine's root pool, so that no other pool of that name is booted.
+	// Empty: import by name.
+	PoolGUID string
 }
+
+// PoolGUIDKey is the root pool pin's key, see Config.PoolGUID.
+const PoolGUIDKey = "alpine-zfsboot.pool.guid"
 
 // render produces EFI/ALPINE/config's own exact key=value line
 // format - split out from WriteConfig so the format itself has a
@@ -243,6 +251,7 @@ func (c Config) render() []byte {
 		// as before (an older init warns about and ignores both).
 		{"alpine-zfsboot.esp-uuids", c.ESPUUIDs},
 		{"alpine-zfsboot.net.mac", c.NetMAC},
+		{PoolGUIDKey, c.PoolGUID},
 	} {
 		if kv.value == "" {
 			continue

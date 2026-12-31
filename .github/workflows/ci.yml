@@ -72,6 +72,27 @@ jobs:
       - name: efi/cmdline_core_test.c (Alpine toolchain)
         run: ./tests/ci-alpine.sh sh -c 'cc -std=c11 -Wall -Wextra -Werror -DALPINE_ZFSBOOT_CMDLINE_TEST -o /tmp/cmdline_core_test efi/cmdline_core_test.c && /tmp/cmdline_core_test'
 
+  zfs-pool-test:
+    # The pool import code against real ZFS pools on loop devices - see
+    # tests/zfs-pool-test.sh's own header comment.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install ZFS
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y zfsutils-linux
+          sudo modprobe zfs
+
+      - name: Run tests/zfs-pool-test.sh
+        run: sudo sh tests/zfs-pool-test.sh
+
   kernel-integration-test:
     # tests/kernel-integration-test.sh's own header comment for the
     # full why - boots a REAL Linux kernel in QEMU against a real,

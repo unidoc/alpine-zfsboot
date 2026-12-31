@@ -3272,7 +3272,7 @@ printf 'root=ZFS=zroot/ROOT/alpine ro alpine-zfsboot.timeout=0\n' > "$d/root/pro
     export STUB_LOG STUB_ROOT STUB_POOL_DATA STUB_BOOTFS
     . "$REPO_ROOT/init/init"
 ) >"$d/out" 2>&1 || true
-if grep -q "zpool import -d /dev$" "$d/log" 2>/dev/null && grep -q "zpool import -f -N -d /dev backuppool" "$d/log"; then
+if grep -q "zpool import -d /dev$" "$d/log" 2>/dev/null && grep -q "zpool import -f -N -o readonly=on -d /dev backuppool" "$d/log"; then
     ok "scans for and imports the extra pool (backuppool) before the menu"
 else
     cat "$d/log" 2>/dev/null; bad "did not scan for/import other pools as expected"
@@ -9836,6 +9836,163 @@ PYEOF
     if printf '%s' "$out" | grep -q "IFACE=$want_if ERR=.*$want_err"; then ok "menu.py rescue_iface() for net.mac='$mac'"; else echo "$out"; bad "menu.py rescue_iface() for net.mac='$mac'"; fi
 done
 rm -rf "$d"
+
+# =============================================================================
+echo "== init: alpine-zfsboot.modules= loads the named modules and refuses anything else =="
+d="$(mktemp -d)"
+{
+    echo 'msg() { echo "MSG: $*"; }'
+    echo 'modprobe() { echo "MODPROBE $*"; [ "$1" != missing_mod ]; }'
+    sed -n '/^load_extra_modules() {/,/^}/p' "$REPO_ROOT/init/init"
+    echo 'EXTRA_MODULES="e1000e,-r,/etc/x,a*b,missing_mod,r8169"'
+    echo 'load_extra_modules'
+    echo 'echo DONE'
+} > "$d/t.sh"
+busybox ash "$d/t.sh" > "$d/out" 2>&1
+if [ "$(grep '^MODPROBE' "$d/out" | tr '\n' ';')" = "MODPROBE e1000e;MODPROBE missing_mod;MODPROBE r8169;" ] \
+   && [ "$(grep -c 'is not a module name' "$d/out")" = 3 ] \
+   && grep -q "cannot load missing_mod" "$d/out" && grep -qx DONE "$d/out"; then
+    ok "only plain module names reach modprobe, and a failed load does not stop"
+else
+    cat "$d/out"; bad "alpine-zfsboot.modules= handling"
+fi
+rm -rf "$d"
+
+echo "== init: alpine-zfsboot.pool.guid= imports by GUID and refuses another pool of the same name =="
+for c in "|111|zroot|" "off|111|zroot|" "zroot:111|111|111|" "zroot:111|222|111|not the configured one" "zroot:abc|111|zroot|" "tank:999|111|zroot|"; do
+    want_guid="${c%%|*}"; rest="${c#*|}"
+    real_guid="${rest%%|*}"; rest="${rest#*|}"
+    want_target="${rest%%|*}"; want_err="${rest#*|}"
+    d="$(mktemp -d)"
+    {
+        echo 'msg() { echo "MSG: $*"; }'
+        echo 'start_rescue_ssh() { :; }'
+        echo 'esp_check_pool_identity() { :; }'
+        echo 'zfs() { printf "%s\t%s\n" - default; }'
+        cat <<STUB
+zpool() {
+    case "\$1" in
+        list) return 1 ;;
+        import) echo "IMPORT \$*" ;;
+        get) case "\$5" in guid) echo "$real_guid" ;; *) echo zroot/ROOT/alpine ;; esac ;;
+        status) echo healthy ;;
+    esac
+}
+POOL=zroot POOL_GUID="$want_guid" ALPINE_ZFSBOOT_BOOTCHECK="" ALPINE_ZFSBOOT_BOOTCHECK_MAX=""
+STUB
+        sed -n '/^attempt_pool_import() {/,/^}/p' "$REPO_ROOT/init/init"
+        echo 'attempt_pool_import'
+        echo 'echo "ERR=[$POOL_IMPORT_ERROR]"'
+    } > "$d/t.sh"
+    busybox ash "$d/t.sh" > "$d/out" 2>&1
+    if grep -qx "IMPORT import -f -N -d /dev $want_target" "$d/out" \
+       && { if [ -n "$want_err" ]; then grep -q "ERR=\[.*$want_err" "$d/out"; else grep -qx 'ERR=\[\]' "$d/out"; fi; }; then
+        ok "pool.guid='$want_guid' with pool guid $real_guid"
+    else
+        cat "$d/out"; bad "pool.guid='$want_guid' with pool guid $real_guid"
+    fi
+    rm -rf "$d"
+done
+
+echo "== init: every other pool is imported read-only =="
+d="$(mktemp -d)"
+{
+    echo 'zpool() { if [ "$*" = "import -d /dev" ]; then printf "  pool: zroot\n    id: 1\n  pool: tank\n"; else echo "RUN $*"; fi; }'
+    echo 'POOL=zroot'
+    sed -n '/^for extra in .*zpool import -d \/dev/,/^done/p' "$REPO_ROOT/init/init"
+} > "$d/t.sh"
+busybox ash "$d/t.sh" > "$d/out" 2>&1
+if [ "$(cat "$d/out")" = "RUN import -f -N -o readonly=on -d /dev tank" ]; then
+    ok "only the other pool is imported here, read-only"
+else
+    cat "$d/out"; bad "extra pool import"
+fi
+rm -rf "$d"
+
+echo "== init: with no ESP selected, the pins of the ESPs seen can stop an import but never choose =="
+# pins | pools named zroot present | ESP selected | cmdline pin | import tried ("" = none) | error
+for c in \
+    "|1|||zroot|" \
+    "zroot:111|1|||111|" \
+    "zroot:111|2|||zroot|" \
+    "zroot:111 zroot:111|1|||111|" \
+    "zroot:111 zroot:222|1||||pin different pools" \
+    "tank:9 zroot:111|1|||111|" \
+    "zroot:111 zroot:222|1|/dev/vda1||zroot|" \
+    "zroot:111 zroot:222|1||off|zroot|" \
+    "zroot:111 zroot:222|1||zroot:111|111|"; do
+    IFS='|' read -r pins present esp cmdpin want_target want_err <<< "$c"
+    d="$(mktemp -d)"
+    mkdir -p "$d/tmp"
+    for p in $pins; do echo "$p" >> "$d/tmp/esp-pins"; done
+    {
+        echo 'msg() { echo "MSG: $*"; }'
+        echo 'start_rescue_ssh() { :; }; esp_check_pool_identity() { :; }'
+        echo 'zfs() { printf "%s\t%s\n" - default; }'
+        cat <<STUB
+zpool() {
+    case "\$*" in
+        list*) return 1 ;;
+        "import -d /dev") n=0; while [ \$n -lt $present ]; do echo "   pool: zroot"; n=\$((n+1)); done ;;
+        import*) echo "IMPORT \$*" ;;
+        get*guid*) echo 111 ;;
+        get*) echo zroot/ROOT/alpine ;;
+        status*) echo healthy ;;
+    esac
+}
+ROOTFS="$d" POOL=zroot POOL_GUID="$cmdpin" ALPINE_ZFSBOOT_ESP_DEV="$esp" ALPINE_ZFSBOOT_BOOTCHECK="" ALPINE_ZFSBOOT_BOOTCHECK_MAX=""
+STUB
+        sed -n '/^attempt_pool_import() {/,/^}/p' "$REPO_ROOT/init/init"
+        echo 'attempt_pool_import'
+        echo 'echo "ERR=[$POOL_IMPORT_ERROR]"'
+    } > "$d/t.sh"
+    busybox ash "$d/t.sh" > "$d/out" 2>&1
+    tried="$(sed -n 's/^IMPORT import -f -N -d \/dev //p' "$d/out")"
+    if [ "$tried" = "$want_target" ] \
+       && { if [ -n "$want_err" ]; then grep -q "ERR=\[.*$want_err" "$d/out"; else grep -qx 'ERR=\[\]' "$d/out"; fi; }; then
+        ok "pins='$pins' present=$present esp='$esp' cmdline='$cmdpin'"
+    else
+        cat "$d/out"; bad "pins='$pins' present=$present esp='$esp' cmdline='$cmdpin'"
+    fi
+    rm -rf "$d"
+done
+
+echo "== esp-select: the pins of every ESP are kept, also when none is selected =="
+E="$(esp_env)"
+mk_esp "$E" vda1 AAAA-0001; mk_esp "$E" vdb1 BBBB-0002
+echo "alpine-zfsboot.pool.guid=zroot:111" >> "$E/esps/vda1/EFI/ALPINE/config"
+printf 'alpine-zfsboot.pool.guid=zroot:222\r\n' >> "$E/esps/vdb1/EFI/ALPINE/config"
+out="$(run_esp_select "$E")"
+if echo "$out" | grep -q '^RESULT rc=1' && [ "$(sort "$E/root/tmp/esp-pins" | tr '\n' ' ')" = "zroot:111 zroot:222 " ]; then
+    ok "two LABEL=EFI ESPs: none selected, both pins recorded"
+else
+    echo "$out"; cat "$E/root/tmp/esp-pins"; bad "esp pins"
+fi
+rm -rf "$E"
+
+echo "== boot-dataset.sh: a read-only pool is imported read-write before booting from it =="
+for c in "on||zpool export tank;zpool import -f -N -d /dev tank;" "off||" \
+    "on|tank|zpool export tank;zpool import -f -N -d /dev tank;zfs load-key tank secret;"; do
+    IFS='|' read -r ro encroot want <<< "$c"
+    d="$(mktemp -d)"
+    echo -n secret > "$d/stage"
+    {
+        echo 'msg() { :; }; fail() { echo "FAIL $*"; }'
+        echo "zpool() { case \"\$1\" in get) echo $ro ;; *) echo \"zpool \$*\" >> $d/log ;; esac; }"
+        echo "zfs() { case \"\$1\" in get) echo ${encroot:--} ;; load-key) echo \"zfs \$* \$(cat)\" >> $d/log ;; esac; }"
+        echo "zfs_handoff_ready() { true; }; zfs_key_stage_path() { echo $d/stage; }"
+        echo 'POOL=tank DATASET=tank/ROOT/alpine'
+        sed -n '/^if \[ "$(zpool get -H -o value readonly/,/^fi/p' "$REPO_ROOT/init/boot-dataset.sh"
+    } > "$d/t.sh"
+    : > "$d/log"
+    busybox ash "$d/t.sh" > "$d/out" 2>&1
+    if [ "$(tr '\n' ';' < "$d/log")" = "$want" ] && [ ! -s "$d/out" ]; then
+        ok "readonly=$ro encryptionroot=${encroot:--}"
+    else
+        cat "$d/out" "$d/log"; bad "readonly=$ro encryptionroot=${encroot:--}"
+    fi
+    rm -rf "$d"
+done
 
 # =============================================================================
 echo
