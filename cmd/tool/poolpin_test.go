@@ -57,6 +57,11 @@ func TestRecordPinAndPinProblem(t *testing.T) {
 		t.Errorf("second recordPin = %v, %v", wrote, err)
 	}
 
+	set("alpine-zfsboot.pool.guid=tank:9\n")
+	if pinProblem(mnt, "zroot") == nil {
+		t.Error("a pin about another pool is not reported")
+	}
+
 	set("alpine-zfsboot.pool.guid=off\n")
 	if wrote, err := recordPin(mnt, "zroot"); wrote || err != nil || pinProblem(mnt, "zroot") != nil {
 		t.Errorf("off is not respected: %v, %v", wrote, err)

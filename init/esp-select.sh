@@ -61,6 +61,7 @@
 
 ESP_MNT="${ROOTFS:-}/tmp/esp-config"
 ESP_SCAN="${ROOTFS:-}/tmp/esp-scan"
+ESP_PINS="${ROOTFS:-}/tmp/esp-pins"
 ESP_MEMBER_HEADER="alpine-zfsboot esp-member 1"
 ESP_SUM_HEADER="alpine-zfsboot payload-sum 1"
 
@@ -135,6 +136,7 @@ _esp_read_member() {
 _esp_scan() {
     mkdir -p "$ESP_MNT"
     : > "$ESP_SCAN"
+    : > "$ESP_PINS"
     blkid 2>/dev/null | while IFS= read -r _line; do
         case "$_line" in *' TYPE="vfat"'*) ;; *) continue ;; esac
         _dev="${_line%%:*}"
@@ -172,6 +174,8 @@ _esp_scan() {
             1) _ms=bad ;;
         esac
         _cl="$(sed -n 's/^alpine-zfsboot\.esp-uuids=//p' "$ESP_MNT/EFI/ALPINE/config" 2>/dev/null | tail -n 1 | tr -d '\r ')"
+        # read by /init when no ESP gets selected
+        sed -n 's/^alpine-zfsboot\.pool\.guid=//p' "$ESP_MNT/EFI/ALPINE/config" 2>/dev/null | tail -n 1 | tr -d '\r ' >> "$ESP_PINS"
         umount "$ESP_MNT" 2>/dev/null
         printf '%s %s %s %s %s %s %s %s %s %s\n' "$_dev" "$_uuid" "$(printf '%s' "$_label" | tr ' ' '_')" "$_alp" "$_q" \
             "$_ms" "$_mid" "$_mgen" "$_mmem" "${_cl:--}" >> "$ESP_SCAN"

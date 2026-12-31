@@ -985,6 +985,11 @@ rm <target>/etc/ssh/ssh_host_*     # Alpine's own sshd OpenRC script
 rm <target>/etc/machine-id
 ```
 
+On a machine that was installed before, run `alpine-zfsboot update` on the
+new system before its next reboot: the ESP still pins the old pool's GUID
+(see [the root pool pin](#the-root-pool-pin-and-extra-drivers-alpine-zfsbootpoolguid-modules)),
+and that boot stops in rescue.
+
 The golden image itself is never "sysprepped" beforehand - it stays an
 ordinary, immutable snapshot; every machine deployed from it goes
 through this identical personalization step once, here, after receive,
@@ -1184,6 +1189,12 @@ their own `alpine-zfsboot.*` cmdline options:
 `alpine-zfsboot.pool.guid=<pool>:<guid>`. The boot then imports exactly that
 pool: a disk from another machine with a pool of the same name is never
 booted in its place. If the pool is missing, the machine stops in rescue.
+
+When no ESP config is selected (UEFI with ESPs of several installations), the
+pins found on those ESPs can stop a boot but never choose between pools:
+different pins for the same pool name, or a pool that does not match the only
+pin, stop in rescue. That rescue has no SSH, as no ESP config is applied; name
+this host's ESPs with `alpine-zfsboot.esp-uuids=` to avoid it.
 
 After recreating the pool on purpose: press TAB at boot, add
 `alpine-zfsboot.pool.guid=off`, and run `alpine-zfsboot update`, which

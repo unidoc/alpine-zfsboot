@@ -88,7 +88,7 @@ func recordPin(mountpoint, bootPool string) (wrote bool, err error) {
 }
 
 // pinProblem is verify's check: a pin naming the root pool with another GUID
-// stops the next boot.
+// stops the next boot, and one naming another pool does not protect this host.
 func pinProblem(mountpoint, bootPool string) error {
 	cur := configuredPin(mountpoint)
 	if cur == "" || cur == poolPinOff {
@@ -99,8 +99,11 @@ func pinProblem(mountpoint, bootPool string) error {
 		return nil // no pool to compare with (a rescue environment)
 	}
 	name, _, _ := strings.Cut(pin, ":")
-	if pin == cur || !strings.HasPrefix(cur, name+":") {
+	if pin == cur {
 		return nil
+	}
+	if !strings.HasPrefix(cur, name+":") {
+		return fmt.Errorf("%s=%s in %s is not about the root pool %s: the boot imports it by name - 'alpine-zfsboot update' pins it (%s)", espconfig.PoolGUIDKey, cur, layout.ConfigFile, name, pin)
 	}
 	return fmt.Errorf("%s=%s in %s, but the pool here is %s: the next boot would stop in rescue - 'alpine-zfsboot update' records the new one", espconfig.PoolGUIDKey, cur, layout.ConfigFile, pin)
 }

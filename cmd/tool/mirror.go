@@ -1308,7 +1308,7 @@ func runUpdate(root, firmware string, o hostOpts, yes bool, efiSrc release.Sourc
 				}
 			}
 		}
-		if res[src].err == nil {
+		if res[src].err == nil && !src.target.declined {
 			if w, err := recordPin(src.mountpoint, poolOf(srcTarget(src))); err != nil {
 				res[src].err = err
 			} else if w {

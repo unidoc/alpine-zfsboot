@@ -2052,11 +2052,31 @@ attempt_pool_import() {
     # pool, so booting another one (alpine-zfsboot.pool= on the TAB screen) is
     # not held to it.
     pool_target="$POOL"
-    case "$POOL_GUID" in
+    pin="$POOL_GUID"
+    pin_veto=""
+    # With no ESP config selected, the pins of the ESPs seen may stop an import
+    # but never choose between pools: one of them can be on a disk from another
+    # machine. Two different pins: nothing is imported. One pin: used only while
+    # at most one pool of this name is present (of two, ZFS imports neither by
+    # name).
+    if [ -z "$pin" ] && [ -z "${ALPINE_ZFSBOOT_ESP_DEV:-}" ]; then
+        _pins="$(grep "^$POOL:[0-9][0-9]*$" "${ROOTFS:-}/tmp/esp-pins" 2>/dev/null | sort -u)"
+        case "$(printf '%s' "$_pins" | grep -c .)" in
+            0) ;;
+            1)
+                if [ "$(zpool import -d /dev 2>/dev/null | sed -n 's/^ *pool: //p' | grep -cxF "$POOL")" -le 1 ]; then
+                    pin="$_pins"
+                    msg "no ESP config selected - holding $POOL to the only pin found: $pin"
+                fi
+                ;;
+            *) pin_veto="no ESP config was selected and the ESPs here pin different pools named $POOL" ;;
+        esac
+    fi
+    case "$pin" in
         ''|off) ;;
-        "$POOL":*[!0-9]*|"$POOL":) msg "WARNING: alpine-zfsboot.pool.guid=$POOL_GUID has no numeric GUID - importing by name" ;;
-        "$POOL":*) pool_target="${POOL_GUID#"$POOL":}" ;;
-        *) msg "alpine-zfsboot.pool.guid=$POOL_GUID is not about $POOL - importing by name" ;;
+        "$POOL":*[!0-9]*|"$POOL":) msg "WARNING: alpine-zfsboot.pool.guid=$pin has no numeric GUID - importing by name" ;;
+        "$POOL":*) pool_target="${pin#"$POOL":}" ;;
+        *) msg "alpine-zfsboot.pool.guid=$pin is not about $POOL - importing by name" ;;
     esac
     msg "importing pool: $POOL"
     # zpool list, not just "try import and see": a retry (see this
@@ -2075,6 +2095,9 @@ attempt_pool_import() {
     # pool before failing) hit this.
     if zpool list -H -o name "$POOL" >/dev/null 2>&1; then
         msg "pool $POOL is already imported"
+    elif [ -n "$pin_veto" ]; then
+        POOL_IMPORT_ERROR="$pin_veto - not importing by name (press TAB and add alpine-zfsboot.pool.guid=$POOL:<guid>)"
+        msg "WARNING: $POOL_IMPORT_ERROR"
     elif ! zpool import -f -N -d /dev "$pool_target" 2>/tmp/zpool-import.log; then
     cat /tmp/zpool-import.log
     POOL_IMPORT_ERROR="zpool import -f -N -d /dev $pool_target failed: $(cat /tmp/zpool-import.log | tr '\n' ' ')"
@@ -2088,8 +2111,9 @@ fi
 if [ -z "$POOL_IMPORT_ERROR" ] && [ "$pool_target" != "$POOL" ]; then
     guid="$(zpool get -H -o value guid "$POOL" 2>/dev/null)"
     if [ "$guid" != "$pool_target" ]; then
-        POOL_IMPORT_ERROR="pool $POOL is not the configured one (guid ${guid:-unknown}, alpine-zfsboot.pool.guid=$POOL_GUID)"
+        POOL_IMPORT_ERROR="pool $POOL is not the configured one (guid ${guid:-unknown}, alpine-zfsboot.pool.guid=$pin)"
         msg "WARNING: $POOL_IMPORT_ERROR"
+        msg "If $POOL was recreated on purpose: reboot, press TAB, add alpine-zfsboot.pool.guid=off, then run 'alpine-zfsboot update'."
     fi
 fi
 

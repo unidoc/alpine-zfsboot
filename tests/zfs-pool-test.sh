@@ -86,6 +86,19 @@ for want in "$mine" "$foreign"; do
     zpool export azbtest || die "zpool export azbtest"
 done
 
+echo "== no ESP selected, one pin, two pools of the name =="
+mkdir -p "$W/tmp"
+echo "azbtest:$foreign" > "$W/tmp/esp-pins"
+POOL_GUID=""
+ROOTFS="$W" attempt_pool_import >/dev/null 2>&1
+if [ -n "$POOL_IMPORT_ERROR" ] && [ -z "$(imported_guid)" ]; then
+    ok "the pin does not choose between them"
+else
+    bad "one pin, two pools: imported '$(imported_guid)', error '$POOL_IMPORT_ERROR'"
+    zpool export azbtest 2>/dev/null
+fi
+rm -f "$W/tmp/esp-pins"
+
 echo "== the pinned pool is missing =="
 losetup -d "$mine_dev" || die "losetup -d"
 POOL_GUID="azbtest:$mine"
